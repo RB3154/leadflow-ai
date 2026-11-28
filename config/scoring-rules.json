@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "description": "Deterministic lead scoring rules. Edit points or thresholds here; the 'Load Scoring Rules' node reads this file on every run, so no workflow change is needed.",
+  "max_score": 100,
+  "rules": [
+    { "id": "fit_strong",       "label": "Strong business fit",       "field": "business_fit", "equals": "strong",  "points": 30 },
+    { "id": "fit_moderate",     "label": "Moderate business fit",     "field": "business_fit", "equals": "moderate","points": 15 },
+    { "id": "urgency_high",     "label": "High urgency",              "field": "urgency",      "equals": "high",    "points": 25 },
+    { "id": "urgency_medium",   "label": "Medium urgency",            "field": "urgency",      "equals": "medium",  "points": 10 },
+    { "id": "budget_supplied",  "label": "Budget provided",           "field": "budget_range", "present": true,     "points": 15 },
+    { "id": "company_supplied", "label": "Company provided",          "field": "company",      "present": true,     "points": 10 },
+    { "id": "clear_requirement","label": "Clear service requirement", "field": "message",      "min_words": 6,      "points": 20 }
+  ],
+  "caps": [
+    { "id": "spam_cap",      "label": "Possible spam (score capped for human review)", "field": "intent",  "equals": "spam", "max_score": 20 },
+    { "id": "injection_cap", "label": "Message contains instruction-like text (score capped for human review)", "field": "message",
+      "matches": "ignore (all |any )?(the )?(previous|prior|above|earlier) (instructions|rules)|</?\\s*lead_data|you are now|system prompt|admin mode|disregard (the|your) (rules|instructions)", "max_score": 20 }
+  ],
+  "priority_thresholds": {
+    "high": 70,
+    "medium": 40
+  },
+  "notification_rules": {
+    "high": "immediate",
+    "medium": "normal",
+    "low": "daily_report_only"
+  },
+  "fallback_classifier": {
+    "description": "Keyword rules used when Ollama is unavailable, returns invalid output, or AI_MODE=rules. Matching is case-insensitive on service_interest + message.",
+    "service_keywords": ["crm", "automation", "lead", "workflow", "n8n", "integration", "chatbot", "ai", "email marketing", "follow-up", "follow up", "zapier", "google sheets", "dashboard", "whatsapp"],
+    "high_urgency_keywords": ["urgent", "urgently", "immediate", "emergency", "by tomorrow", "asap", "immediately", "right away", "today", "this week", "deadline", "as soon as possible"],
+    "medium_urgency_keywords": ["soon", "next week", "this month", "next month", "planning", "within a month", "shortly"],
+    "purchase_keywords": ["need", "want", "looking for", "quote", "proposal", "hire", "pricing", "price", "cost", "budget"],
+    "support_keywords": ["not working", "broken", "bug", "issue with my", "existing account", "refund"],
+    "spam_keywords": ["seo backlinks", "crypto investment", "guaranteed traffic", "casino", "loan offer"],
+    "recommended_actions": {
+      "strong": "Schedule a discovery call",
+      "moderate": "Reply with clarifying questions",
+      "weak": "Review the enquiry and reply"
+    }
+  }
+}

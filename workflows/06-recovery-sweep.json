@@ -1,0 +1,495 @@
+{
+  "id": "lfRecovery000006",
+  "name": "LeadFlow 06 · Recovery Sweep",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 06 · Recovery Sweep\nEvery 15 minutes, find leads that were **accepted but not finished** (Ollama/Sheets/Telegram/Gmail problems) and retry them.\n\n- backoff: 5 → 10 → 20 → 40 min (`RETRY_BASE_MINUTES`)\n- after `MAX_PROCESSING_ATTEMPTS` tries → `needs_manual_review` + ops alert\n- attempt counter is saved **before** retrying, so a crash still counts",
+        "width": 540,
+        "height": 250,
+        "color": 4
+      },
+      "id": "a1b2c3d4-0602-0000-4000-8000-000000000602",
+      "name": "Note 601",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-0603-0000-4000-8000-000000000603",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a1b2c3d4-0604-0000-4000-8000-000000000604",
+      "name": "Run Sweep Now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0605-0000-4000-8000-000000000605",
+      "name": "Read Leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        220,
+        0
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// =============================================================================\n// Code node: \"Select Leads to Retry\"           (workflow 06 - Recovery Sweep)\n//\n// Finds accepted leads that did not finish processing and decides what to do:\n//   processing_status = received | qualified-but-stale  -> re-run qualification\n//   processing_status = partial (Telegram/Gmail failed) -> re-run notifications\n//   attempts >= MAX_PROCESSING_ATTEMPTS                  -> needs_manual_review\n//\n// Bounded exponential backoff: wait RETRY_BASE_MINUTES * 2^attempts before\n// the next try (5, 10, 20, 40 min with defaults). A 3-minute grace period\n// avoids touching leads that are still being processed right now.\n//\n// WHY A CODE NODE: date arithmetic + backoff calculation over many rows.\n// =============================================================================\n\nconst maxAttempts = Number($env.MAX_PROCESSING_ATTEMPTS) || 4;\nconst baseMinutes = Number($env.RETRY_BASE_MINUTES) || 5;\nconst GRACE_MS = 3 * 60 * 1000;\nconst now = Date.now();\n\nconst rows = $input.all().map((i) => i.json).filter((r) => r && r.submission_id);\nconst out = [];\n\nfor (const row of rows) {\n  const status = String(row.processing_status || '');\n  let action = null;\n  if (status === 'received' || status === 'qualified') action = status === 'received' ? 'qualify' : 'notify';\n  else if (status === 'partial') action = 'notify';\n  if (!action) continue;\n\n  const lastChange = Date.parse(row.updated_at || row.received_at || '') || 0;\n  if (now - lastChange < GRACE_MS) continue; // still in flight\n\n  const nextRetry = Date.parse(row.next_retry_at || '') || 0;\n  if (nextRetry && nextRetry > now) continue; // backoff not elapsed\n\n  const attempts = Number(row.attempts) || 0;\n  if (attempts >= maxAttempts) {\n    out.push({ json: { ...row, sweep_action: 'escalate', processing_status: 'needs_manual_review', updated_at: new Date(now).toISOString() } });\n    continue;\n  }\n\n  const delayMin = baseMinutes * Math.pow(2, attempts);\n  out.push({\n    json: {\n      ...row,\n      sweep_action: action,\n      attempts: attempts + 1,\n      next_retry_at: new Date(now + delayMin * 60 * 1000).toISOString(),\n      updated_at: new Date(now).toISOString(),\n    },\n  });\n}\n\nreturn out;\n"
+      },
+      "id": "a1b2c3d4-0606-0000-4000-8000-000000000606",
+      "name": "Select Leads to Retry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "submission_id": "={{ $json.submission_id }}",
+            "attempts": "={{ $json.attempts }}",
+            "next_retry_at": "={{ $json.next_retry_at || '' }}",
+            "processing_status": "={{ $json.processing_status }}",
+            "updated_at": "={{ $json.updated_at }}"
+          },
+          "matchingColumns": [
+            "submission_id"
+          ],
+          "schema": [
+            {
+              "id": "submission_id",
+              "displayName": "submission_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "updated_at",
+              "displayName": "updated_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "processing_status",
+              "displayName": "processing_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "attempts",
+              "displayName": "attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "next_retry_at",
+              "displayName": "next_retry_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "a1b2c3d4-0607-0000-4000-8000-000000000607",
+      "name": "Record Attempt",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify($('Select Leads to Retry').item.json) }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0608-0000-4000-8000-000000000608",
+      "name": "Restore Lead Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c0ffee00-0609-0000-4000-8000-000000000609",
+                    "leftValue": "={{ $json.sweep_action }}",
+                    "rightValue": "qualify",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "qualify"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c0ffee00-0610-0000-4000-8000-000000000610",
+                    "leftValue": "={{ $json.sweep_action }}",
+                    "rightValue": "notify",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "notify"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c0ffee00-0611-0000-4000-8000-000000000611",
+                    "leftValue": "={{ $json.sweep_action }}",
+                    "rightValue": "escalate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "escalate"
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "a1b2c3d4-0612-0000-4000-8000-000000000612",
+      "name": "Route by Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "lfProcessing0002"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a1b2c3d4-0613-0000-4000-8000-000000000613",
+      "name": "Retry Qualification",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        -160
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "lfNotifyDraft003"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a1b2c3d4-0614-0000-4000-8000-000000000614",
+      "name": "Retry Notifications",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_OPS_CHAT_ID }}",
+        "text": "={{ '🛑 LEADFLOW: lead ' + $json.lead_id + ' (submission ' + $json.submission_id + ') failed ' + $json.attempts + ' automatic attempts and is now marked needs_manual_review. See docs/troubleshooting.md → Manual recovery.' }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a1b2c3d4-0615-0000-4000-8000-000000000615",
+      "name": "Alert: Needs Manual Review",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        160
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "lfTelegramBot001",
+          "name": "LeadFlow Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Read Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Sweep Now": {
+      "main": [
+        [
+          {
+            "node": "Read Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Leads": {
+      "main": [
+        [
+          {
+            "node": "Select Leads to Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Leads to Retry": {
+      "main": [
+        [
+          {
+            "node": "Record Attempt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Attempt": {
+      "main": [
+        [
+          {
+            "node": "Restore Lead Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Lead Data": {
+      "main": [
+        [
+          {
+            "node": "Route by Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Action": {
+      "main": [
+        [
+          {
+            "node": "Retry Qualification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Retry Notifications",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert: Needs Manual Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "lfErrorHandler05"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

@@ -1,0 +1,22 @@
+# Secrets — never commit
+.env
+*.env.local
+credentials*.json
+client_secret*.json
+token*.json
+
+# Local runtime data
+n8n_data/
+ollama_data/
+backups/
+*.log
+
+# Test output that may contain live data
+tests/output/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+node_modules/

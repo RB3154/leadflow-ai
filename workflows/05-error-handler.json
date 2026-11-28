@@ -1,0 +1,265 @@
+{
+  "id": "lfErrorHandler05",
+  "name": "LeadFlow 05 · Error Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 05 · Error Handler\nEvery LeadFlow workflow points here (Settings → Error workflow).\nWhen any of them fails: categorise the error, write a **PII-free** entry to `Processing_Log`, and alert the ops Telegram chat.\n\nTransient errors (timeouts, 5xx, rate limits) are retried by workflow 06; validation errors are not.",
+        "width": 540,
+        "height": 220,
+        "color": 4
+      },
+      "id": "a1b2c3d4-0502-0000-4000-8000-000000000502",
+      "name": "Note 501",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -360
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a1b2c3d4-0503-0000-4000-8000-000000000503",
+      "name": "On Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// =============================================================================\n// Code node: \"Categorize Error\"                  (workflow 05 - Error Handler)\n//\n// Turns n8n's raw error payload into a small, PII-free log record:\n//   error_code  : OLLAMA_UNAVAILABLE | SHEETS_UNAVAILABLE | TELEGRAM_UNAVAILABLE |\n//                 GMAIL_UNAVAILABLE | VALIDATION_ERROR | WORKFLOW_EXECUTION_FAILURE\n//   transient   : true when a retry may succeed (network, 429, 5xx, timeouts)\n//\n// The submission_id is recovered from \"Stop and Error\" messages, which our\n// workflows format as \"<CODE> submission_id=<id> ...\".\n//\n// WHY A CODE NODE: pattern matching on error text/node type with redaction.\n// =============================================================================\n\nconst data = $input.first().json || {};\nconst exec = data.execution || {};\nconst err = exec.error || (data.trigger && data.trigger.error) || {};\nconst workflowName = (data.workflow && data.workflow.name) || 'unknown';\nconst nodeName = String(exec.lastNodeExecuted || (err.node && err.node.name) || '');\nconst nodeType = String((err.node && err.node.type) || '');\nconst rawMessage = String(err.message || err.description || 'Unknown error');\n\n// Remove emails / phone numbers so personal data never lands in the log or alert.\nconst redact = (s) => s\n  .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g, '[email]')\n  .replace(/\\+?\\d[\\d\\s-]{8,}\\d/g, '[number]');\n\nconst haystack = `${rawMessage} ${nodeName} ${nodeType}`.toLowerCase();\nconst explicit = rawMessage.match(/^([A-Z_]{5,40})\\b/);\n\nlet code;\nif (explicit && /(UNAVAILABLE|ERROR|FAILURE)$/.test(explicit[1])) code = explicit[1];\nelse if (/ollama|11434|\\/api\\/chat/.test(haystack)) code = 'OLLAMA_UNAVAILABLE';\nelse if (/sheet|googlesheets/.test(haystack)) code = 'SHEETS_UNAVAILABLE';\nelse if (/telegram/.test(haystack)) code = 'TELEGRAM_UNAVAILABLE';\nelse if (/gmail/.test(haystack)) code = 'GMAIL_UNAVAILABLE';\nelse if (/validation/.test(haystack)) code = 'VALIDATION_ERROR';\nelse code = 'WORKFLOW_EXECUTION_FAILURE';\n\n// Judge retryability from the underlying error text only (not from our own code\n// name, which always contains \"UNAVAILABLE\"). Our Stop-and-Error messages for\n// Sheets outages are written after retries were already exhausted on a network\n// problem, so they are treated as transient too.\nconst messageBody = explicit ? rawMessage.slice(explicit[0].length) : rawMessage;\nconst transient = code !== 'VALIDATION_ERROR' && (\n  (explicit && code === 'SHEETS_UNAVAILABLE')\n  || /(timeout|timed out|econnrefused|econnreset|enotfound|eai_again|socket hang up|\\b429\\b|rate limit|quota|\\b5\\d\\d\\b|service unavailable|temporarily|network|getaddrinfo)/i.test(messageBody)\n);\n\nconst sub = rawMessage.match(/submission_id=([A-Za-z0-9._:-]{1,64})/);\nconst now = new Date().toISOString();\n\nconst record = {\n  event_id: `EV-${exec.id || 'na'}-error`,\n  submission_id: sub ? sub[1] : '',\n  workflow_name: workflowName,\n  event_type: 'workflow_error',\n  event_status: 'failed',\n  timestamp: now,\n  error_code: code,\n  error_summary: redact(`${nodeName ? '[' + nodeName + '] ' : ''}${rawMessage}`).slice(0, 300),\n  execution_id: String(exec.id || ''),\n};\n\nconst alert = [\n  `⚠️ LEADFLOW ERROR: ${code}`,\n  `Workflow: ${workflowName}`,\n  nodeName ? `Node: ${nodeName}` : null,\n  record.submission_id ? `Submission: ${record.submission_id}` : null,\n  `Execution: ${record.execution_id || 'n/a'}`,\n  `Retryable: ${!transient ? 'no — needs a human'\n    : /NOT stored/i.test(rawMessage) ? 'yes — nothing was saved; the sender received an error and should resend'\n    : 'yes — the recovery sweep will retry automatically'}`,\n  '',\n  record.error_summary,\n].filter((l) => l !== null).join('\\n');\n\nreturn [{ json: { ...record, transient, alert_text: alert } }];\n"
+      },
+      "id": "a1b2c3d4-0504-0000-4000-8000-000000000504",
+      "name": "Categorize Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Processing_Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "event_id": "={{ $('Categorize Error').first().json.event_id }}",
+            "submission_id": "={{ $('Categorize Error').first().json.submission_id }}",
+            "workflow_name": "={{ $('Categorize Error').first().json.workflow_name }}",
+            "event_type": "={{ $('Categorize Error').first().json.event_type }}",
+            "event_status": "={{ $('Categorize Error').first().json.event_status }}",
+            "timestamp": "={{ $('Categorize Error').first().json.timestamp }}",
+            "error_code": "={{ $('Categorize Error').first().json.error_code }}",
+            "error_summary": "={{ $('Categorize Error').first().json.error_summary }}",
+            "execution_id": "={{ $('Categorize Error').first().json.execution_id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "submission_id",
+              "displayName": "submission_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "workflow_name",
+              "displayName": "workflow_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_type",
+              "displayName": "event_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_status",
+              "displayName": "event_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_code",
+              "displayName": "error_code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_summary",
+              "displayName": "error_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "a1b2c3d4-0505-0000-4000-8000-000000000505",
+      "name": "Write Error Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_OPS_CHAT_ID }}",
+        "text": "={{ $('Categorize Error').first().json.alert_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a1b2c3d4-0506-0000-4000-8000-000000000506",
+      "name": "Send Ops Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "lfTelegramBot001",
+          "name": "LeadFlow Telegram Bot"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "On Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Categorize Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Categorize Error": {
+      "main": [
+        [
+          {
+            "node": "Write Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error Log": {
+      "main": [
+        [
+          {
+            "node": "Send Ops Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

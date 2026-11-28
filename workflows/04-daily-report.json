@@ -1,0 +1,387 @@
+{
+  "id": "lfDailyReport004",
+  "name": "LeadFlow 04 · Daily Report",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 04 · Daily Report\nRuns every day (cron in `DAILY_REPORT_CRON`, default 19:00 in `GENERIC_TIMEZONE`).\nCounts today's leads by priority, duplicates, failures and pending follow-ups — **all numbers are calculated, none come from AI** — saves them to `Daily_Reports` and sends a Telegram summary.\n\nRe-running on the same day updates that day's row instead of adding a new one.",
+        "width": 540,
+        "height": 240,
+        "color": 4
+      },
+      "id": "a1b2c3d4-0402-0000-4000-8000-000000000402",
+      "name": "Note 401",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -380
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "={{ $env.DAILY_REPORT_CRON || '0 19 * * *' }}"
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-0403-0000-4000-8000-000000000403",
+      "name": "Every Day",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a1b2c3d4-0404-0000-4000-8000-000000000404",
+      "name": "Run Report Now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0405-0000-4000-8000-000000000405",
+      "name": "Read Leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        220,
+        0
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Processing_Log"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0406-0000-4000-8000-000000000406",
+      "name": "Read Processing Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        440,
+        0
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// =============================================================================\n// Code node: \"Calculate Daily Metrics\"            (workflow 04 - Daily Report)\n//\n// All numbers are counted here, deterministically, from the sheet rows.\n// No AI is involved in producing statistics.\n//\n// WHY A CODE NODE: one pass over all rows producing 7 counters + a short list.\n// Doing this with Filter + Summarize nodes would need ~12 nodes and Merges.\n//\n// \"Today\" = the report date in GENERIC_TIMEZONE (default Asia/Kolkata).\n// Works when the sheet is empty (all counters are 0).\n// =============================================================================\n\nconst tz = String($env.GENERIC_TIMEZONE || 'Asia/Kolkata');\nconst localDate = (iso) => {\n  const d = new Date(iso);\n  if (Number.isNaN(d.getTime())) return null;\n  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);\n};\n\n// Rows from Google Sheets. An empty sheet gives one empty item (alwaysOutputData).\nconst rows = (name) => $(name).all().map((i) => i.json).filter((r) => r && Object.keys(r).length > 0 && (r.submission_id || r.event_id));\nconst leads = rows('Read Leads');\nconst logs = rows('Read Processing Log');\n\nconst reportDate = localDate(new Date().toISOString());\n\nconst todaysLeads = leads.filter((l) => localDate(l.received_at) === reportDate);\nconst todaysLogs = logs.filter((e) => localDate(e.timestamp) === reportDate);\n\nconst count = (arr, fn) => arr.filter(fn).length;\nconst PENDING_FOLLOW_UP = ['pending', 'draft_ready', 'draft_failed', ''];\n\nconst failedSubmissions = new Set(\n  todaysLogs.filter((e) => e.event_status === 'failed').map((e) => e.submission_id || e.event_id),\n);\n\nconst metrics = {\n  report_date: reportDate,\n  total_leads: todaysLeads.length,\n  high_priority: count(todaysLeads, (l) => l.priority === 'high'),\n  medium_priority: count(todaysLeads, (l) => l.priority === 'medium'),\n  low_priority: count(todaysLeads, (l) => l.priority === 'low'),\n  duplicates: count(todaysLogs, (e) => e.event_type === 'duplicate_submission'),\n  failed_processing: failedSubmissions.size,\n  // Across ALL leads, not just today: anything still waiting for a human reply.\n  follow_ups_pending: count(leads, (l) => PENDING_FOLLOW_UP.includes(String(l.follow_up_status || '')) && l.lead_status !== 'closed'),\n  generated_at: new Date().toISOString(),\n};\n\n// Low-priority leads are not pushed individually; they are listed here instead.\nconst lowList = todaysLeads\n  .filter((l) => l.priority === 'low')\n  .slice(0, 15)\n  .map((l) => `• ${String(l.full_name || '').replace(/^'/, '')} — ${String(l.service_interest || '').replace(/^'/, '')} (${l.lead_score})`);\nconst stuck = count(leads, (l) => l.processing_status === 'needs_manual_review');\n\nconst lines = [\n  `LEADFLOW DAILY REPORT — ${reportDate}`,\n  '',\n  `New leads: ${metrics.total_leads}`,\n  `  High: ${metrics.high_priority} | Medium: ${metrics.medium_priority} | Low: ${metrics.low_priority}`,\n  `Duplicate submissions: ${metrics.duplicates}`,\n  `Processing failures: ${metrics.failed_processing}`,\n  `Follow-ups pending (all time): ${metrics.follow_ups_pending}`,\n];\nif (stuck) lines.push(`Leads needing manual review: ${stuck}`);\nif (metrics.total_leads === 0) lines.push('', 'No new leads today.');\nif (lowList.length) lines.push('', 'Low-priority leads today:', ...lowList);\nif (metrics.low_priority > lowList.length) lines.push(`…and ${metrics.low_priority - lowList.length} more in the sheet.`);\n\nreturn [{ json: { ...metrics, telegram_text: lines.join('\\n') } }];\n"
+      },
+      "id": "a1b2c3d4-0407-0000-4000-8000-000000000407",
+      "name": "Calculate Daily Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Daily_Reports"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "report_date": "={{ $json.report_date }}",
+            "total_leads": "={{ $json.total_leads }}",
+            "high_priority": "={{ $json.high_priority }}",
+            "medium_priority": "={{ $json.medium_priority }}",
+            "low_priority": "={{ $json.low_priority }}",
+            "duplicates": "={{ $json.duplicates }}",
+            "failed_processing": "={{ $json.failed_processing }}",
+            "follow_ups_pending": "={{ $json.follow_ups_pending }}",
+            "generated_at": "={{ $json.generated_at }}"
+          },
+          "matchingColumns": [
+            "report_date"
+          ],
+          "schema": [
+            {
+              "id": "report_date",
+              "displayName": "report_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "total_leads",
+              "displayName": "total_leads",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "high_priority",
+              "displayName": "high_priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "medium_priority",
+              "displayName": "medium_priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "low_priority",
+              "displayName": "low_priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "duplicates",
+              "displayName": "duplicates",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "failed_processing",
+              "displayName": "failed_processing",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "follow_ups_pending",
+              "displayName": "follow_ups_pending",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "generated_at",
+              "displayName": "generated_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "a1b2c3d4-0408-0000-4000-8000-000000000408",
+      "name": "Save Daily Report",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_SALES_CHAT_ID }}",
+        "text": "={{ $('Calculate Daily Metrics').first().json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a1b2c3d4-0409-0000-4000-8000-000000000409",
+      "name": "Send Daily Summary",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        0
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "lfTelegramBot001",
+          "name": "LeadFlow Telegram Bot"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every Day": {
+      "main": [
+        [
+          {
+            "node": "Read Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Report Now": {
+      "main": [
+        [
+          {
+            "node": "Read Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Leads": {
+      "main": [
+        [
+          {
+            "node": "Read Processing Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Processing Log": {
+      "main": [
+        [
+          {
+            "node": "Calculate Daily Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Daily Metrics": {
+      "main": [
+        [
+          {
+            "node": "Save Daily Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Daily Report": {
+      "main": [
+        [
+          {
+            "node": "Send Daily Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "lfErrorHandler05"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

@@ -1,0 +1,13 @@
+# Optional NVIDIA GPU acceleration for Ollama.
+# Requires: NVIDIA driver on the host + Docker Desktop with WSL2 backend (Windows)
+# or the NVIDIA Container Toolkit (Linux).
+# Usage: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

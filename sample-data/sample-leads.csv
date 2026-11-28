@@ -1,0 +1,9 @@
+submission_id,full_name,email,phone,company,service_interest,budget_range,message,source,submitted_at
+sample-0001,Aarav Sharma,aarav@example.com,+919876543210,Example Realty,CRM automation,10000-25000,"We need automated lead tracking and follow-ups urgently, our team is losing enquiries every week.",website,2026-11-12T10:30:00+05:30
+sample-0002,Priya Nair,priya.nair@example.org,+919812345678,Nair Dental Clinic,Appointment reminder automation,5000-10000,"Looking for WhatsApp reminders for patient appointments, planning to start next month.",google_form,2026-11-12T11:05:00+05:30
+sample-0003,Rohan Mehta,rohan@example.net,,Mehta Logistics,AI chatbot,,"Can you tell me more about what an AI chatbot could do for a logistics company?",referral,
+sample-0004,Sneha Iyer,sneha.iyer@example.com,+919900112233,,Email marketing automation,15000-30000,"Need to automate our email newsletter and segment customers by purchase history as soon as possible.",website,2026-11-12T14:20:00+05:30
+sample-0005,Vikram Singh,vikram@example.in,+919845001122,Singh Fitness,Lead capture form,,Hi,social,
+sample-0006,Ananya Gupta,ananya@example.com,+919811223344,Gupta & Co Accountants,Google Sheets integration,20000-40000,"We want our client intake form to land in Google Sheets and notify the right accountant automatically. Deadline is this week.",website,2026-11-12T16:45:00+05:30
+sample-0007,Karan Patel,karan.patel@example.org,,Patel Textiles,Website redesign,,"Do you also build e-commerce websites with custom themes?",email,
+sample-0008,Meera Joshi,meera@example.com,+919876501234,Joshi Interiors,CRM automation,25000-50000,"Our sales team tracks leads in notebooks. We need a simple CRM with follow-up reminders soon.",event,2026-11-12T18:10:00+05:30

@@ -1,0 +1,1114 @@
+{
+  "id": "lfIntake00000001",
+  "name": "LeadFlow 01 · Lead Intake",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 01 · Lead Intake\nReceives a lead, authenticates it (X-API-Key header), validates & normalises it, checks for duplicates, **saves it to Google Sheets first**, and only then replies `202 accepted`.\n\nAI scoring and notifications run afterwards in workflow 02, so the caller gets a fast answer.",
+        "width": 520,
+        "height": 220,
+        "color": 4
+      },
+      "id": "a1b2c3d4-0102-0000-4000-8000-000000000102",
+      "name": "Note 101",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -360
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Why reply only after saving?\nA `success` reply means \"we have your lead\". If Google Sheets is down we answer **503** instead, so the sender can retry. Retrying is safe: the same `submission_id` is never stored twice.",
+        "width": 420,
+        "height": 200,
+        "color": 6
+      },
+      "id": "a1b2c3d4-0104-0000-4000-8000-000000000104",
+      "name": "Note 103",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        -360
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "leadflow/lead",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0105-0000-4000-8000-000000000105",
+      "name": "Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6f1c2b7e-4d0a-4b8e-9a51-1e0c5d3f7a01",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "lfWebhookKey0001",
+          "name": "LeadFlow Webhook API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// =============================================================================\n// Code node: \"Validate & Normalize Lead\"            (workflow 01 - Lead Intake)\n//\n// WHY A CODE NODE: validation needs ~15 rules (types, lengths, email/phone\n// formats, allowed sources, timestamp parsing, formula-injection escaping).\n// Built from IF/Set nodes this would be 30+ nodes and much harder to read and\n// test. Keeping it in one well-commented node lets us unit-test it directly.\n//\n// INPUT : the Webhook item  { headers, params, query, body }\n// OUTPUT: one item. Either\n//   { valid: true,  lead: { ...normalised fields } }\n//   { valid: false, http_status, error, message, submission_id }\n// =============================================================================\n\nconst LIMITS = {\n  submission_id: 64,\n  full_name: 100,\n  email: 254,\n  phone: 25,\n  company: 120,\n  service_interest: 100,\n  budget_range: 50,\n  message: 2000,\n  source: 30,\n  submitted_at: 40,\n};\nconst MAX_BODY_CHARS = 10000; // whole JSON body, after n8n's own N8N_PAYLOAD_SIZE_MAX\nconst REQUIRED = ['submission_id', 'full_name', 'email', 'service_interest', 'message'];\nconst OPTIONAL = ['phone', 'company', 'budget_range', 'source', 'submitted_at'];\n\nconst allowedSources = String($env.ALLOWED_SOURCES || 'website,google_form,referral,social,email,phone,event,other')\n  .split(',')\n  .map((s) => s.trim().toLowerCase())\n  .filter(Boolean);\nconst defaultCountryCode = String($env.DEFAULT_PHONE_COUNTRY_CODE || '+91').replace(/[^\\d+]/g, '');\n\nfunction fail(http_status, error, message, submission_id) {\n  return [{ json: { valid: false, http_status, error, message, submission_id: submission_id || null } }];\n}\n\n// Remove control characters (keep \\n and \\t inside the message), trim, collapse spaces.\nfunction cleanText(value, keepNewlines) {\n  let s = String(value);\n  s = keepNewlines\n    ? s.replace(/[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]/g, '').replace(/\\r\\n?/g, '\\n')\n    : s.replace(/[\\u0000-\\u001F\\u007F]/g, ' ');\n  s = keepNewlines ? s.replace(/[ \\t]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n') : s.replace(/\\s+/g, ' ');\n  return s.trim();\n}\n\n// Spreadsheet formula-injection guard (OWASP \"CSV injection\"):\n// a cell starting with = + - @ (or tab / CR) could be run as a formula when the\n// sheet is exported and opened in Excel. Prefix such values with an apostrophe.\nfunction sheetSafe(s) {\n  return /^[=+\\-@\\t\\r]/.test(s) ? \"'\" + s : s;\n}\n\n// \"aarav SHARMA\" -> \"Aarav Sharma\", but leave mixed-case names (e.g. \"McDonald\") alone.\nfunction normaliseName(s) {\n  const isAllLower = s === s.toLowerCase();\n  const isAllUpper = s === s.toUpperCase();\n  if (!isAllLower && !isAllUpper) return s;\n  return s.toLowerCase().replace(/(^|[\\s'-])(\\p{L})/gu, (m, sep, ch) => sep + ch.toUpperCase());\n}\n\n// Returns E.164 (+919876543210) or null when invalid.\nfunction normalisePhone(raw) {\n  const compact = raw.replace(/[\\s().-]/g, '');\n  if (!/^\\+?\\d+$/.test(compact)) return null;\n  let e164;\n  if (compact.startsWith('+')) e164 = compact;\n  else if (compact.startsWith('00')) e164 = '+' + compact.slice(2);\n  else if (/^0\\d{10}$/.test(compact)) e164 = defaultCountryCode + compact.slice(1);\n  else if (/^\\d{10}$/.test(compact)) e164 = defaultCountryCode + compact;\n  else e164 = '+' + compact;\n  return /^\\+[1-9]\\d{7,14}$/.test(e164) ? e164 : null;\n}\n\n// ---------------------------------------------------------------------------\nconst req = $input.first().json;\nconst headers = req.headers || {};\nconst contentType = String(headers['content-type'] || '').toLowerCase();\n\nif (!contentType.includes('application/json')) {\n  return fail(415, 'UNSUPPORTED_MEDIA_TYPE', 'Requests must be sent as application/json.');\n}\n\nconst body = req.body;\nif (body === null || typeof body !== 'object' || Array.isArray(body)) {\n  return fail(400, 'VALIDATION_ERROR', 'The request body must be a single JSON object.');\n}\n\nlet bodySize = 0;\ntry { bodySize = JSON.stringify(body).length; } catch (e) { bodySize = Infinity; }\nconst rawSubmissionId = typeof body.submission_id === 'string' ? body.submission_id.trim().slice(0, 64) : null;\nif (bodySize > MAX_BODY_CHARS) {\n  return fail(413, 'PAYLOAD_TOO_LARGE', `The request body is too large (max ${MAX_BODY_CHARS} characters).`, rawSubmissionId);\n}\n\n// Type check: every known field must be a string (or a number for phone/budget).\nfor (const field of [...REQUIRED, ...OPTIONAL]) {\n  const v = body[field];\n  if (v === undefined || v === null) continue;\n  const numberAllowed = field === 'phone' || field === 'budget_range';\n  if (typeof v !== 'string' && !(numberAllowed && typeof v === 'number')) {\n    return fail(400, 'VALIDATION_ERROR', `Field \"${field}\" must be text.`, rawSubmissionId);\n  }\n}\n\n// Clean every field we know about; unknown fields are ignored (never stored).\nconst v = {};\nfor (const field of [...REQUIRED, ...OPTIONAL]) {\n  const raw = body[field];\n  v[field] = raw === undefined || raw === null ? '' : cleanText(raw, field === 'message');\n}\n\nfor (const field of REQUIRED) {\n  if (!v[field]) return fail(400, 'VALIDATION_ERROR', `The field \"${field}\" is required.`, rawSubmissionId);\n}\nfor (const [field, max] of Object.entries(LIMITS)) {\n  if (v[field].length > max) {\n    return fail(400, 'VALIDATION_ERROR', `The field \"${field}\" must be at most ${max} characters.`, rawSubmissionId);\n  }\n}\n\nif (!/^[A-Za-z0-9._:-]{1,64}$/.test(v.submission_id)) {\n  return fail(400, 'VALIDATION_ERROR', 'submission_id may only contain letters, numbers, \".\", \"_\", \":\" and \"-\".', null);\n}\n\nconst email = v.email.toLowerCase();\nif (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\\.[a-z]{2,}$/.test(email)\n  || email.includes('..')) {\n  return fail(400, 'VALIDATION_ERROR', 'A valid email address is required.', v.submission_id);\n}\n\nlet phone = '';\nif (v.phone) {\n  phone = normalisePhone(v.phone);\n  if (!phone) return fail(400, 'VALIDATION_ERROR', 'The phone number is not valid. Use international format, e.g. +919876543210.', v.submission_id);\n}\n\nlet source = v.source ? v.source.toLowerCase() : 'other';\nif (!allowedSources.includes(source)) {\n  return fail(400, 'VALIDATION_ERROR', `\"source\" must be one of: ${allowedSources.join(', ')}.`, v.submission_id);\n}\n\n// Server time is the source of truth. A client timestamp is stored for\n// reference only and never used for security-relevant decisions.\nconst receivedAt = new Date().toISOString();\nlet clientSubmittedAt = '';\nif (v.submitted_at) {\n  const t = Date.parse(v.submitted_at);\n  if (Number.isNaN(t)) return fail(400, 'VALIDATION_ERROR', 'submitted_at must be an ISO 8601 date-time.', v.submission_id);\n  clientSubmittedAt = new Date(t).toISOString();\n}\n\nconst executionId = String($execution.id || Date.now());\nconst datePart = receivedAt.slice(0, 10).replace(/-/g, '');\n\nconst lead = {\n  lead_id: `LF-${datePart}-${executionId}`,\n  submission_id: v.submission_id,\n  received_at: receivedAt,\n  client_submitted_at: clientSubmittedAt,\n  full_name: sheetSafe(normaliseName(v.full_name)),\n  email,\n  phone,\n  company: sheetSafe(v.company),\n  service_interest: sheetSafe(v.service_interest),\n  budget_range: sheetSafe(String(v.budget_range)),\n  source,\n  message: sheetSafe(v.message),\n};\n\nreturn [{ json: { valid: true, lead } }];\n"
+      },
+      "id": "a1b2c3d4-0106-0000-4000-8000-000000000106",
+      "name": "Validate & Normalize Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c0ffee00-0107-0000-4000-8000-000000000107",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "a1b2c3d4-0108-0000-4000-8000-000000000108",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: false, error: $json.error, message: $json.message } }}",
+        "options": {
+          "responseCode": "={{ $json.http_status }}"
+        }
+      },
+      "id": "a1b2c3d4-0109-0000-4000-8000-000000000109",
+      "name": "Respond: Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
+        "options": {
+          "returnFirstMatch": true
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "submission_id",
+              "lookupValue": "={{ $('Validate & Normalize Lead').first().json.lead.submission_id }}"
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-0110-0000-4000-8000-000000000110",
+      "name": "Find Existing Submission",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        660,
+        -20
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c0ffee00-0111-0000-4000-8000-000000000111",
+              "leftValue": "={{ $json.submission_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "a1b2c3d4-0112-0000-4000-8000-000000000112",
+      "name": "Already Received?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Processing_Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "event_id": "={{ 'EV-' + $execution.id + '-duplicate_submission' }}",
+            "submission_id": "={{ $('Validate & Normalize Lead').first().json.lead.submission_id }}",
+            "workflow_name": "01 Lead Intake",
+            "event_type": "duplicate_submission",
+            "event_status": "ignored",
+            "timestamp": "={{ $now.toISO() }}",
+            "error_code": "",
+            "error_summary": "",
+            "execution_id": "={{ $execution.id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "submission_id",
+              "displayName": "submission_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "workflow_name",
+              "displayName": "workflow_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_type",
+              "displayName": "event_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_status",
+              "displayName": "event_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_code",
+              "displayName": "error_code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_summary",
+              "displayName": "error_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "a1b2c3d4-0113-0000-4000-8000-000000000113",
+      "name": "Log Duplicate",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        1100,
+        -200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, submission_id: $('Validate & Normalize Lead').first().json.lead.submission_id, status: 'already_received' } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1b2c3d4-0114-0000-4000-8000-000000000114",
+      "name": "Respond: Already Received",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
+        "options": {
+          "returnFirstMatch": true
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "email",
+              "lookupValue": "={{ $('Validate & Normalize Lead').first().json.lead.email }}"
+            },
+            {
+              "lookupColumn": "phone",
+              "lookupValue": "={{ $('Validate & Normalize Lead').first().json.lead.phone || '__no_phone__' }}"
+            }
+          ]
+        },
+        "combineFilters": "OR"
+      },
+      "id": "a1b2c3d4-0115-0000-4000-8000-000000000115",
+      "name": "Find Returning Customer",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        1100,
+        20
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "={{ $('Validate & Normalize Lead').first().json.lead.lead_id }}",
+            "submission_id": "={{ $('Validate & Normalize Lead').first().json.lead.submission_id }}",
+            "received_at": "={{ $('Validate & Normalize Lead').first().json.lead.received_at }}",
+            "client_submitted_at": "={{ $('Validate & Normalize Lead').first().json.lead.client_submitted_at }}",
+            "full_name": "={{ $('Validate & Normalize Lead').first().json.lead.full_name }}",
+            "email": "={{ $('Validate & Normalize Lead').first().json.lead.email }}",
+            "phone": "={{ $('Validate & Normalize Lead').first().json.lead.phone }}",
+            "company": "={{ $('Validate & Normalize Lead').first().json.lead.company }}",
+            "service_interest": "={{ $('Validate & Normalize Lead').first().json.lead.service_interest }}",
+            "budget_range": "={{ $('Validate & Normalize Lead').first().json.lead.budget_range }}",
+            "source": "={{ $('Validate & Normalize Lead').first().json.lead.source }}",
+            "message": "={{ $('Validate & Normalize Lead').first().json.lead.message }}",
+            "is_returning_customer": "={{ $('Find Returning Customer').first().json.submission_id ? 'yes' : 'no' }}",
+            "lead_status": "new",
+            "assigned_to": "={{ $env.DEFAULT_ASSIGNEE || 'sales-team' }}",
+            "follow_up_status": "pending",
+            "processing_status": "received",
+            "notification_status": "pending",
+            "draft_status": "pending",
+            "attempts": "0",
+            "updated_at": "={{ $('Validate & Normalize Lead').first().json.lead.received_at }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "lead_id",
+              "displayName": "lead_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "submission_id",
+              "displayName": "submission_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "received_at",
+              "displayName": "received_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "full_name",
+              "displayName": "full_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "company",
+              "displayName": "company",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "service_interest",
+              "displayName": "service_interest",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "budget_range",
+              "displayName": "budget_range",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "message",
+              "displayName": "message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "lead_status",
+              "displayName": "lead_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "assigned_to",
+              "displayName": "assigned_to",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "follow_up_status",
+              "displayName": "follow_up_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "updated_at",
+              "displayName": "updated_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "client_submitted_at",
+              "displayName": "client_submitted_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "is_returning_customer",
+              "displayName": "is_returning_customer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "processing_status",
+              "displayName": "processing_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "notification_status",
+              "displayName": "notification_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "draft_status",
+              "displayName": "draft_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "attempts",
+              "displayName": "attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "a1b2c3d4-0116-0000-4000-8000-000000000116",
+      "name": "Save New Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        1320,
+        20
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, submission_id: $('Validate & Normalize Lead').first().json.lead.submission_id, status: 'accepted' } }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "a1b2c3d4-0117-0000-4000-8000-000000000117",
+      "name": "Respond: Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Processing_Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "event_id": "={{ 'EV-' + $execution.id + '-lead_accepted' }}",
+            "submission_id": "={{ $('Validate & Normalize Lead').first().json.lead.submission_id }}",
+            "workflow_name": "01 Lead Intake",
+            "event_type": "lead_accepted",
+            "event_status": "success",
+            "timestamp": "={{ $now.toISO() }}",
+            "error_code": "",
+            "error_summary": "={{ $('Find Returning Customer').first().json.submission_id ? 'returning customer' : 'new contact' }}",
+            "execution_id": "={{ $execution.id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "submission_id",
+              "displayName": "submission_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "workflow_name",
+              "displayName": "workflow_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_type",
+              "displayName": "event_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_status",
+              "displayName": "event_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_code",
+              "displayName": "error_code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_summary",
+              "displayName": "error_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "a1b2c3d4-0118-0000-4000-8000-000000000118",
+      "name": "Log Lead Accepted",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        1760,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "lfGoogleSheets01",
+          "name": "LeadFlow Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify(Object.assign({}, $('Validate & Normalize Lead').first().json.lead, { is_returning_customer: $('Find Returning Customer').first().json.submission_id ? 'yes' : 'no', lead_status: 'new', notification_status: 'pending', draft_status: 'pending', attempts: 0 })) }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0119-0000-4000-8000-000000000119",
+      "name": "Lead for Processing",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "lfProcessing0002"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "a1b2c3d4-0120-0000-4000-8000-000000000120",
+      "name": "Start Lead Processing",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: false, error: 'SERVICE_UNAVAILABLE', message: 'The lead could not be saved right now. Please retry later.' } }}",
+        "options": {
+          "responseCode": 503
+        }
+      },
+      "id": "a1b2c3d4-0121-0000-4000-8000-000000000121",
+      "name": "Respond: Service Unavailable",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'SHEETS_UNAVAILABLE submission_id=' + $('Validate & Normalize Lead').first().json.lead.submission_id + ' — lead was NOT stored; client received 503' }}"
+      },
+      "id": "a1b2c3d4-0122-0000-4000-8000-000000000122",
+      "name": "Stop: Sheets Unavailable",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Lead Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Normalize Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Normalize Lead": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Submission",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Submission": {
+      "main": [
+        [
+          {
+            "node": "Already Received?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Service Unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Received?": {
+      "main": [
+        [
+          {
+            "node": "Log Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find Returning Customer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Duplicate": {
+      "main": [
+        [
+          {
+            "node": "Respond: Already Received",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Returning Customer": {
+      "main": [
+        [
+          {
+            "node": "Save New Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Service Unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save New Lead": {
+      "main": [
+        [
+          {
+            "node": "Respond: Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Service Unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond: Accepted": {
+      "main": [
+        [
+          {
+            "node": "Log Lead Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Lead Accepted": {
+      "main": [
+        [
+          {
+            "node": "Lead for Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead for Processing": {
+      "main": [
+        [
+          {
+            "node": "Start Lead Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond: Service Unavailable": {
+      "main": [
+        [
+          {
+            "node": "Stop: Sheets Unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "lfErrorHandler05"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

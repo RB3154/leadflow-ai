@@ -1,0 +1,95 @@
+# LeadFlow AI — local development stack
+# Start:  docker compose up -d
+# GPU:    docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#
+# Image versions are pinned on purpose (no floating `latest`).
+# To upgrade: change the tag, `docker compose pull`, re-run the tests.
+
+name: leadflow-ai
+
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.47.7
+    container_name: leadflow-n8n
+    restart: unless-stopped
+    ports:
+      # 127.0.0.1 = reachable only from this computer, never from your network.
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"
+    environment:
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY in .env}
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Asia/Kolkata}
+      - TZ=${GENERIC_TIMEZONE:-Asia/Kolkata}
+      - N8N_WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://localhost:5678/}
+      - N8N_PAYLOAD_SIZE_MAX=${N8N_PAYLOAD_SIZE_MAX:-1}
+      # Serialise production executions: Google Sheets has no locking, so we
+      # process one lead at a time to keep duplicate checks consistent.
+      - N8N_CONCURRENCY_PRODUCTION_LIMIT=1
+      # Workflows read non-secret settings (model name, sheet ID, chat IDs) via $env.
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      # The workflows only need to read the mounted scoring rules.
+      - N8N_RESTRICT_FILE_ACCESS_TO=/data/config
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - N8N_PERSONALIZATION_ENABLED=false
+      - N8N_SECURE_COOKIE=false
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=336
+      # --- LeadFlow settings (non-secret) ---
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:3b}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
+      - AI_MODE=${AI_MODE:-ollama}
+      - OLLAMA_TIMEOUT_SECONDS=${OLLAMA_TIMEOUT_SECONDS:-90}
+      - GOOGLE_SHEET_ID=${GOOGLE_SHEET_ID:-}
+      - TELEGRAM_SALES_CHAT_ID=${TELEGRAM_SALES_CHAT_ID:-}
+      - TELEGRAM_OPS_CHAT_ID=${TELEGRAM_OPS_CHAT_ID:-}
+      - EMAIL_SENDER_NAME=${EMAIL_SENDER_NAME:-Sales Team}
+      - EMAIL_COMPANY_NAME=${EMAIL_COMPANY_NAME:-LeadFlow Demo Co.}
+      - DEFAULT_ASSIGNEE=${DEFAULT_ASSIGNEE:-sales-team}
+      - ALLOWED_SOURCES=${ALLOWED_SOURCES:-website,google_form,referral,social,email,phone,event,other}
+      - DEFAULT_PHONE_COUNTRY_CODE=${DEFAULT_PHONE_COUNTRY_CODE:-+91}
+      - DAILY_REPORT_CRON=${DAILY_REPORT_CRON:-0 19 * * *}
+      - MAX_PROCESSING_ATTEMPTS=${MAX_PROCESSING_ATTEMPTS:-4}
+      - RETRY_BASE_MINUTES=${RETRY_BASE_MINUTES:-5}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./config:/data/config:ro
+      - ./workflows:/data/workflows:ro
+    depends_on:
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - leadflow
+
+  ollama:
+    image: ollama/ollama:0.40.16
+    container_name: leadflow-ollama
+    restart: unless-stopped
+    # No `ports:` on purpose — only n8n (same Docker network) can reach Ollama.
+    # Uncomment to call Ollama from your host for debugging:
+    # ports:
+    #   - "127.0.0.1:11434:11434"
+    environment:
+      - OLLAMA_KEEP_ALIVE=30m
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    networks:
+      - leadflow
+
+volumes:
+  n8n_data:
+  ollama_data:
+
+networks:
+  leadflow:
+    driver: bridge

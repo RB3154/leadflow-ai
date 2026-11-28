@@ -1,0 +1,28 @@
+{
+  "_comment": "Reference only. LeadFlow reads its settings from environment variables (.env -> docker-compose.yml -> n8n $env). This file documents every setting, its default, and where it is used. Secrets are NOT listed here: they live in n8n credentials.",
+  "settings": {
+    "OLLAMA_MODEL":            { "default": "llama3.2:3b", "used_by": ["02 Build AI Prompt", "03 Build Draft Prompt"], "note": "Must match `ollama list` exactly." },
+    "OLLAMA_BASE_URL":         { "default": "http://ollama:11434", "used_by": ["02 Ask Ollama to Classify", "03 Ask Ollama for Draft"], "note": "Docker service name, not localhost. Native Ollama on the host: http://host.docker.internal:11434" },
+    "AI_MODE":                 { "default": "ollama", "allowed": ["ollama", "rules"], "used_by": ["02 Use Ollama?", "03 Use Ollama for Draft?"] },
+    "OLLAMA_TIMEOUT_SECONDS":  { "default": 90, "used_by": ["02/03 Ollama HTTP Request timeout"] },
+    "GOOGLE_SHEET_ID":         { "default": "", "used_by": ["every Google Sheets node"] },
+    "TELEGRAM_SALES_CHAT_ID":  { "default": "", "used_by": ["03 Send Telegram Alert", "04 Send Daily Summary"] },
+    "TELEGRAM_OPS_CHAT_ID":    { "default": "", "used_by": ["03 Alert Ops", "05 Send Ops Alert", "06 Alert: Needs Manual Review"] },
+    "EMAIL_SENDER_NAME":       { "default": "Sales Team", "used_by": ["03 email draft sign-off"] },
+    "EMAIL_COMPANY_NAME":      { "default": "LeadFlow Demo Co.", "used_by": ["03 email draft template"] },
+    "DEFAULT_ASSIGNEE":        { "default": "sales-team", "used_by": ["01 Save New Lead -> assigned_to"] },
+    "ALLOWED_SOURCES":         { "default": "website,google_form,referral,social,email,phone,event,other", "used_by": ["01 Validate & Normalize Lead"] },
+    "DEFAULT_PHONE_COUNTRY_CODE": { "default": "+91", "used_by": ["01 Validate & Normalize Lead"] },
+    "DAILY_REPORT_CRON":       { "default": "0 19 * * *", "used_by": ["04 Every Day"], "note": "Evaluated when the workflow is published; republish after changing." },
+    "MAX_PROCESSING_ATTEMPTS": { "default": 4, "used_by": ["06 Select Leads to Retry"] },
+    "RETRY_BASE_MINUTES":      { "default": 5, "used_by": ["06 Select Leads to Retry"], "note": "Backoff = base * 2^attempts minutes" },
+    "GENERIC_TIMEZONE":        { "default": "Asia/Kolkata", "used_by": ["n8n schedules", "04 report date"] },
+    "N8N_PAYLOAD_SIZE_MAX":    { "default": 1, "unit": "MB", "used_by": ["n8n webhook body parser"] }
+  },
+  "fixed_limits_in_code": {
+    "max_body_characters": 10000,
+    "field_max_lengths": { "submission_id": 64, "full_name": 100, "email": 254, "phone": 25, "company": 120, "service_interest": 100, "budget_range": 50, "message": 2000, "source": 30 },
+    "recovery_grace_minutes": 3
+  },
+  "scoring": "See config/scoring-rules.json (read on every run; no workflow change needed)."
+}
