@@ -20,3 +20,6 @@ Thumbs.db
 .vscode/
 .idea/
 node_modules/
+
+# Published Claude artifacts (kept local)
+leadflow-ai-artifacts/
