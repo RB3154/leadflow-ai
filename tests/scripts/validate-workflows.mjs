@@ -65,6 +65,11 @@ for (const w of workflows) {
   const sendsEmail = wf.nodes.some((n) => n.type === 'n8n-nodes-base.gmail' && n.parameters.resource !== 'draft');
   check(!sendsEmail, `${w.file}: Gmail is only used to create drafts (never sends)`);
 
+  // n8n's default Markdown mode rejects messages with an odd number of "_" or "*".
+  const unsafeTelegram = wf.nodes.filter((n) => n.type === 'n8n-nodes-base.telegram'
+    && (n.parameters.additionalFields?.parse_mode !== 'HTML' || /\{\{(?![^}]*&amp;)[^}]*\}\}/.test(n.parameters.text)));
+  check(unsafeTelegram.length === 0, `${w.file}: Telegram messages use HTML mode with escaped values${unsafeTelegram.length ? ' (' + unsafeTelegram.map((n) => n.name).join(', ') + ')' : ''}`);
+
   if (wf.id !== 'lfErrorHandler05') check(wf.settings?.errorWorkflow === 'lfErrorHandler05', `${w.file}: error workflow is set to 05 Error Handler`);
 
   for (const n of wf.nodes.filter((x) => x.type === 'n8n-nodes-base.code')) {

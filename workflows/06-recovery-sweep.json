@@ -365,9 +365,10 @@
     {
       "parameters": {
         "chatId": "={{ $env.TELEGRAM_OPS_CHAT_ID }}",
-        "text": "={{ '🛑 LEADFLOW: lead ' + $json.lead_id + ' (submission ' + $json.submission_id + ') failed ' + $json.attempts + ' automatic attempts and is now marked needs_manual_review. See docs/troubleshooting.md → Manual recovery.' }}",
+        "text": "={{ String(('🛑 LEADFLOW: lead ' + $json.lead_id + ' (submission ' + $json.submission_id + ') failed ' + $json.attempts + ' automatic attempts and is now marked needs_manual_review. See docs/troubleshooting.md → Manual recovery.') ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "a1b2c3d4-0615-0000-4000-8000-000000000615",

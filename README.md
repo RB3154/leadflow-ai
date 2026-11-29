@@ -15,7 +15,18 @@ LeadFlow AI captures enquiries from a webhook (or Google Forms) and:
 
 Failures are logged, alerted on and retried automatically, so an accepted lead is never silently lost.
 
-> Beginner-level n8n portfolio project with production-minded reliability and security. See [docs/limitations.md](docs/limitations.md) for what it deliberately does **not** claim.
+<table>
+  <tr>
+    <td width="50%"><img src="portfolio/screenshots/10-telegram-lead.png" alt="Telegram alert for a new high-priority lead, scored 100/100"></td>
+    <td width="50%"><img src="portfolio/screenshots/08-leads-sheet.png" alt="Leads sheet with high, medium and low priority leads scored by the system"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>A high-priority lead reaches the sales team on Telegram</sub></td>
+    <td align="center"><sub>Every lead lands in Google Sheets, classified and scored</sub></td>
+  </tr>
+</table>
+
+> Beginner-level n8n portfolio project with production-minded reliability and security. Every screenshot in this README comes from the real running system with fictional sample data ([see them all](#see-it-running)). See [docs/limitations.md](docs/limitations.md) for what it deliberately does **not** claim.
 
 ---
 
@@ -145,7 +156,7 @@ curl -X POST http://localhost:5678/webhook/leadflow/lead \
 | Missing/wrong API key | `403` | `Authorization data is wrong!` (n8n) |
 | Google Sheets down | `503` | `{"success":false,"error":"SERVICE_UNAVAILABLE",...}`, lead **not** acknowledged, safe to resend |
 
-**What ends up in the `Leads` sheet** (illustrative example of the format, abridged):
+**What ends up in the `Leads` sheet** (format example, abridged; the real sheet is shown at the top of this README):
 
 | lead_id | submission_id | full_name | priority | lead_score | ai_summary | scoring_reasons | processing_status |
 |---|---|---|---|---|---|---|---|
@@ -162,11 +173,15 @@ Service: CRM automation
 Priority: High
 Lead Score: 100/100
 Summary:
-The prospect needs automated lead tracking and follow-ups.
+Example Realty needs automated lead tracking and follow-ups urgently.
 
 Recommended Action:
-Schedule a discovery call
+Schedule a CRM demo with sales team
+
+Lead ID: LF-20261128-72
 ```
+
+Messages are sent in Telegram's HTML mode with every value escaped, so customer text containing `_`, `*`, `<` or `&` can never break an alert.
 
 ## Lead scoring (configurable)
 
@@ -187,14 +202,16 @@ The score is capped at 100. **High** is 70–100, **Medium** 40–69, **Low** 0�
 ## Testing
 
 ```bash
-node --test tests/scripts/*.test.mjs           # 32 unit tests on the real Code-node code
-node tests/scripts/validate-workflows.mjs      # 91 static checks (structure, secrets, pinning)
+node --test tests/scripts/*.test.mjs           # 37 unit tests on the real Code-node code
+node tests/scripts/validate-workflows.mjs      # 97 static checks (structure, secrets, pinning, safe Telegram output)
 node tests/scripts/webhook-tests.mjs --offline # live HTTP tests that need no Google account
 node tests/scripts/ollama-check.mjs            # real model, real prompts, from inside n8n's network
 node tests/scripts/webhook-tests.mjs           # full live run once Google Sheets is connected
 ```
 
-The 20 required test cases, with input, expected result, actual result and pass/fail, are in **[tests/test-cases.md](tests/test-cases.md)**. Tests that need your Google/Telegram accounts are marked *pending integration verification*. Nothing is marked passed unless it was actually run.
+The 20 required test cases, with input, expected result, actual result and pass/fail, are in **[tests/test-cases.md](tests/test-cases.md)**. Nothing is marked passed unless it was actually run.
+
+The full system has also been run live end-to-end with Google Sheets, Gmail and Telegram connected: valid, duplicate and invalid leads, the Ollama-off fallback, a Google Sheets outage, the recovery sweep and the daily report. The screenshots in [See it running](#see-it-running) are from those runs.
 
 ## Security highlights
 
@@ -206,6 +223,7 @@ The 20 required test cases, with input, expected result, actual result and pass/
 - The AI can only classify, summarise and draft. It cannot pick nodes, URLs or actions
 - Emails are **drafts only**; a human sends them
 - Logs and alerts are scrubbed of emails and phone numbers
+- Telegram messages use HTML mode with escaped values, so customer text cannot break or reformat an alert
 
 Full details: [docs/security.md](docs/security.md).
 
@@ -229,11 +247,92 @@ Google Sheets is not a database: it has no transactions, unique constraints or l
 | [docs/client-handover.md](docs/client-handover.md) | checklist for handing the system to a client |
 | [portfolio/case-study.md](portfolio/case-study.md) | portfolio case study |
 | [portfolio/demo-script.md](portfolio/demo-script.md) | 3–5 minute demo script |
-| [portfolio/screenshots/CHECKLIST.md](portfolio/screenshots/CHECKLIST.md) | screenshots to capture from the real system |
+| [portfolio/screenshots/CHECKLIST.md](portfolio/screenshots/CHECKLIST.md) | what each screenshot shows and how it was captured |
 
-## Workflow screenshots
+## See it running
 
-Screenshots must come from your own running system. Capture them with the [screenshot checklist](portfolio/screenshots/CHECKLIST.md) and save them in `portfolio/screenshots/`. None are included yet, because fake screenshots would misrepresent the project.
+All screenshots below were captured from the real running system using fictional sample data (`example.com` addresses). Nothing is mocked up or edited, apart from cropping.
+
+### The six workflows in n8n
+
+| | |
+|---|---|
+| **01 · Lead Intake**: authenticate, validate, deduplicate, save first, then reply | <img src="portfolio/screenshots/01-intake-workflow.png" alt="n8n canvas of workflow 01 Lead Intake"> |
+| **02 · Lead Processing**: Ollama classification, AI-output validation, rule-based fallback, scoring | <img src="portfolio/screenshots/02-processing-workflow.png" alt="n8n canvas of workflow 02 Lead Processing"> |
+| **03 · Notifications & Gmail Draft**: Telegram alert and a safety-checked Gmail draft, with no duplicate pings | <img src="portfolio/screenshots/03-notifications-workflow.png" alt="n8n canvas of workflow 03 Notifications and Gmail Draft"> |
+
+<table>
+  <tr>
+    <td width="33%"><img src="portfolio/screenshots/04a-daily-report-workflow.png" alt="n8n canvas of workflow 04 Daily Report"></td>
+    <td width="33%"><img src="portfolio/screenshots/04b-error-handler-workflow.png" alt="n8n canvas of workflow 05 Error Handler"></td>
+    <td width="33%"><img src="portfolio/screenshots/04c-recovery-sweep-workflow.png" alt="n8n canvas of workflow 06 Recovery Sweep"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>04 · Daily Report</b></sub></td>
+    <td align="center"><sub><b>05 · Error Handler</b></sub></td>
+    <td align="center"><sub><b>06 · Recovery Sweep</b></sub></td>
+  </tr>
+</table>
+
+### A lead's journey
+
+**1. The webhook replies.** A new lead gets `202 accepted`, the same lead sent again gets `200 already_received`, and a bad email gets `400 VALIDATION_ERROR`.
+
+<img src="portfolio/screenshots/07-curl-responses.png" alt="Terminal showing HTTP 202, 200 and 400 responses from the webhook">
+
+**2. Intake runs green, and the lead comes out cleaned.** The phone number is normalised to E.164 and the lead gets an ID.
+
+<table>
+  <tr>
+    <td width="65%"><img src="portfolio/screenshots/05-successful-execution.png" alt="Successful execution of workflow 01 with the success path highlighted"></td>
+    <td width="35%"><img src="portfolio/screenshots/05b-validate-node-output.png" alt="Output of the Validate and Normalize Lead node"></td>
+  </tr>
+</table>
+
+**3. The AI classifies, and fixed rules score.** Ollama supplies the labels (urgency, fit, summary). The 0–100 score comes from `config/scoring-rules.json`, never from the model.
+
+<table>
+  <tr>
+    <td width="60%"><img src="portfolio/screenshots/06a-lead-processing-workflow.png" alt="Successful execution of workflow 02 through the Ollama path"></td>
+    <td width="40%"><img src="portfolio/screenshots/06b-ai-classification.png" alt="Calculate Lead Score output: urgency high, business fit strong, score 100, priority high"></td>
+  </tr>
+</table>
+
+**4. The sales team is notified, and a reply is drafted.** The Telegram alert is shown at the top of this README. The Gmail reply is saved as a **draft** for a human to review and send.
+
+<img src="portfolio/screenshots/11-gmail-draft.png" alt="Gmail draft follow-up to a fictional example.com lead">
+
+### Daily report
+
+| Telegram summary | Saved in `Daily_Reports` |
+|---|---|
+| <img src="portfolio/screenshots/12a-daily-report-telegram.png" alt="Telegram daily report with counts by priority"> | <img src="portfolio/screenshots/12b-daily-report-sheet.png" alt="Daily_Reports sheet with one row per day"> |
+
+<img src="portfolio/screenshots/12c-successful-workflow.png" alt="Successful run of workflow 04 with item counts on each step">
+
+### Reliability: what happens when things fail
+
+**Ollama switched off.** The rule-based fallback classifies the lead instead. It still scores 100 and goes out as high priority, and `ai_source` records which path was used.
+
+<img src="portfolio/screenshots/14-fallback-row.png" alt="Leads sheet showing ai_source fallback:OLLAMA_UNAVAILABLE next to normal ollama rows">
+
+**Every step is logged,** including duplicates (ignored) and the fallback (with its error code).
+
+<img src="portfolio/screenshots/09-processing-log.png" alt="Processing_Log with accepted, qualified, duplicate and fallback events">
+
+**Google Sheets unavailable.** The sender gets `503` so it can retry, the error handler logs it without personal data, and ops get a Telegram alert.
+
+| Ops alert | PII-free log row |
+|---|---|
+| <img src="portfolio/screenshots/13-error-alert.png" alt="Telegram ops alert: LEADFLOW ERROR SHEETS_UNAVAILABLE"> | <img src="portfolio/screenshots/13b-error-log-row.png" alt="Processing_Log rows with workflow_error SHEETS_UNAVAILABLE"> |
+
+### Quality checks
+
+| Unit tests and workflow checks passing | Both containers healthy |
+|---|---|
+| <img src="portfolio/screenshots/15-tests-passing.png" alt="Unit tests and workflow validation passing"> | <img src="portfolio/screenshots/16-docker-healthy.png" alt="docker compose ps showing n8n and Ollama healthy"> |
+
+<sub>The test screenshot was taken before the last fixes. The suite has since grown to 37 unit tests and 97 checks.</sub>
 
 ## License
 

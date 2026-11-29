@@ -184,9 +184,15 @@ function execWorkflow(name, position, workflowId, wait, extra = {}, mode = 'once
 function subTrigger(name, position) {
   return node(name, 'n8n-nodes-base.executeWorkflowTrigger', 1.1, position, { inputSource: 'passthrough' });
 }
+// Without a parse mode, n8n's Telegram node sends Markdown, where "_" and "*" are
+// formatting marks: an odd number of them (e.g. SHEETS_UNAVAILABLE, or a lead
+// summary containing "my_shop") makes Telegram reject the whole message. HTML mode
+// only treats <, > and & as special, so every {{ … }} value is escaped for those.
+const htmlEscapeExpr = (textExpr) => textExpr.replace(/\{\{([\s\S]*?)\}\}/g, (_, inner) =>
+  `{{ String((${inner.trim()}) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}`);
 function telegram(name, position, chatExpr, textExpr, extra = {}) {
   return node(name, 'n8n-nodes-base.telegram', 1.2, position, {
-    chatId: chatExpr, text: textExpr, additionalFields: { appendAttribution: false },
+    chatId: chatExpr, text: htmlEscapeExpr(textExpr), additionalFields: { appendAttribution: false, parse_mode: 'HTML' },
   }, { credentials: CRED.telegram, ...extra });
 }
 function ollamaCall(name, position, extra = {}) {

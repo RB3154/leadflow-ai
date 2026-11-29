@@ -372,6 +372,23 @@ describe('Error categorisation (workflow 05)', () => {
     assert.equal(r.transient, true);
   });
 
+  test('workflow name uses the short Processing_Log form', async () => {
+    const run1 = (name) => run({ execution: { id: '6', error: { message: 'boom' } }, workflow: { name } });
+    assert.equal((await run1('LeadFlow 01 · Lead Intake')).workflow_name, '01 Lead Intake');
+    assert.equal((await run1('LeadFlow 03 · Notifications & Gmail Draft')).workflow_name, '03 Notifications & Draft');
+    assert.equal((await run1('Some Other Workflow')).workflow_name, 'Some Other Workflow');
+  });
+
+  test('timestamp uses local time with offset, like the other log rows', async () => {
+    const payload = { execution: { id: '5', error: { message: 'boom' } }, workflow: { name: 'wf' } };
+    const ist = (await runCode(W5, 'Categorize Error', { input: [payload], env: { GENERIC_TIMEZONE: 'Asia/Kolkata' } }))[0].json;
+    assert.match(ist.timestamp, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+05:30$/);
+    assert.ok(Math.abs(Date.parse(ist.timestamp) - Date.now()) < 5000, 'same moment as now');
+    const ny = (await runCode(W5, 'Categorize Error', { input: [payload], env: { GENERIC_TIMEZONE: 'America/New_York' } }))[0].json;
+    assert.match(ny.timestamp, /-0[45]:00$/);
+    assert.ok(Math.abs(Date.parse(ny.timestamp) - Date.now()) < 5000, 'same moment as now');
+  });
+
   test('errors are categorised by node and PII is redacted', async () => {
     const cases = [
       ['Send Telegram Alert', 'n8n-nodes-base.telegram', 'Bad Request: chat not found', 'TELEGRAM_UNAVAILABLE', false],

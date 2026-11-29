@@ -94,9 +94,10 @@
     {
       "parameters": {
         "chatId": "={{ $env.TELEGRAM_SALES_CHAT_ID }}",
-        "text": "={{ 'NEW ' + $json.priority.toUpperCase() + '-PRIORITY LEAD' }}\n\nName: {{ String($json.full_name).replace(/^'/, '') }}\nCompany: {{ String($json.company || '—').replace(/^'/, '') }}\nService: {{ String($json.service_interest).replace(/^'/, '') }}\nPriority: {{ $json.priority.charAt(0).toUpperCase() + $json.priority.slice(1) }}\nLead Score: {{ $json.lead_score }}/100\n{{ $json.is_returning_customer === 'yes' ? 'Returning customer: yes' : '' }}\nSummary:\n{{ String($json.ai_summary).replace(/^'/, '') }}\n\nRecommended Action:\n{{ $json.recommended_action }}\n\nLead ID: {{ $json.lead_id }}",
+        "text": "={{ String(('NEW ' + $json.priority.toUpperCase() + '-PRIORITY LEAD') ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\n\nName: {{ String((String($json.full_name).replace(/^'/, '')) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\nCompany: {{ String((String($json.company || '—').replace(/^'/, '')) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\nService: {{ String((String($json.service_interest).replace(/^'/, '')) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\nPriority: {{ String(($json.priority.charAt(0).toUpperCase() + $json.priority.slice(1)) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\nLead Score: {{ String(($json.lead_score) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}/100\n{{ String(($json.is_returning_customer === 'yes' ? 'Returning customer: yes' : '') ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\nSummary:\n{{ String((String($json.ai_summary).replace(/^'/, '')) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\n\nRecommended Action:\n{{ String(($json.recommended_action) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\n\nLead ID: {{ String(($json.lead_id) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "a1b2c3d4-0309-0000-4000-8000-000000000309",
@@ -812,9 +813,10 @@
     {
       "parameters": {
         "chatId": "={{ $env.TELEGRAM_OPS_CHAT_ID }}",
-        "text": "={{ '⚠️ LEADFLOW: lead ' + $('Lead Input').first().json.lead_id + ' saved, but ' + ($('Save Final Status').first().json.draft_status === 'failed' ? 'Gmail draft' : 'Telegram notification') + ' failed. The recovery sweep will retry automatically.' }}",
+        "text": "={{ String(('⚠️ LEADFLOW: lead ' + $('Lead Input').first().json.lead_id + ' saved, but ' + ($('Save Final Status').first().json.draft_status === 'failed' ? 'Gmail draft' : 'Telegram notification') + ' failed. The recovery sweep will retry automatically.') ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "a1b2c3d4-0340-0000-4000-8000-000000000340",

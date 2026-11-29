@@ -15,7 +15,15 @@
 const data = $input.first().json || {};
 const exec = data.execution || {};
 const err = exec.error || (data.trigger && data.trigger.error) || {};
-const workflowName = (data.workflow && data.workflow.name) || 'unknown';
+const fullWorkflowName = (data.workflow && data.workflow.name) || 'unknown';
+// Processing_Log uses short names ("01 Lead Intake"), not the n8n titles
+// ("LeadFlow 01 · Lead Intake"). Map by workflow number; keep unknown names as they are.
+const SHORT_NAMES = {
+  '01': '01 Lead Intake', '02': '02 Lead Processing', '03': '03 Notifications & Draft',
+  '04': '04 Daily Report', '05': '05 Error Handler', '06': '06 Recovery Sweep',
+};
+const wfNumber = (fullWorkflowName.match(/^LeadFlow (\d{2})\b/) || [])[1];
+const workflowName = SHORT_NAMES[wfNumber] || fullWorkflowName;
 const nodeName = String(exec.lastNodeExecuted || (err.node && err.node.name) || '');
 const nodeType = String((err.node && err.node.type) || '');
 const rawMessage = String(err.message || err.description || 'Unknown error');
@@ -48,7 +56,22 @@ const transient = code !== 'VALIDATION_ERROR' && (
 );
 
 const sub = rawMessage.match(/submission_id=([A-Za-z0-9._:-]{1,64})/);
-const now = new Date().toISOString();
+
+// Same timestamp style as the other Processing_Log rows (n8n's $now.toISO()):
+// local time in GENERIC_TIMEZONE with its offset, e.g. 2026-11-29T12:09:31.446+05:30.
+const tz = String($env.GENERIC_TIMEZONE || 'Asia/Kolkata');
+const localIso = (d) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(d).map((x) => [x.type, x.value]));
+  const offsetMin = Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second)
+    - Math.floor(d.getTime() / 1000) * 1000) / 60000);
+  const abs = Math.abs(offsetMin);
+  const offset = `${offsetMin < 0 ? '-' : '+'}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}.${String(d.getMilliseconds()).padStart(3, '0')}${offset}`;
+};
+const now = localIso(new Date());
 
 const record = {
   event_id: `EV-${exec.id || 'na'}-error`,

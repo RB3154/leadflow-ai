@@ -279,9 +279,10 @@
     {
       "parameters": {
         "chatId": "={{ $env.TELEGRAM_SALES_CHAT_ID }}",
-        "text": "={{ $('Calculate Daily Metrics').first().json.telegram_text }}",
+        "text": "={{ String(($('Calculate Daily Metrics').first().json.telegram_text) ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "a1b2c3d4-0409-0000-4000-8000-000000000409",

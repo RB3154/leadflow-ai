@@ -21,5 +21,3 @@ Thumbs.db
 .idea/
 node_modules/
 
-# Published Claude artifacts (kept local)
-leadflow-ai-artifacts/
